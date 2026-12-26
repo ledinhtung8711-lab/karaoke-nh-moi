@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="apple-mobile-web-app-title" content="Bộ Đàm">
+<title>Bộ Đàm Nhà</title>
+<meta name="claude:search" content="Bộ đàm qua internet. Nhập cùng mã kênh rồi giữ nút để nói, giống walkie-talkie.">
+<style>
+body{margin:0;background:#15181d;color:#eef1f5;font:17px/1.45 system-ui,sans-serif;text-align:center}
+main{max-width:420px;margin:auto;padding:20px 16px}
+h1{color:#ffa23a;font-size:24px}
+input,select,button{font:inherit;border-radius:10px;border:1px solid #3a414d;background:#222731;color:inherit;padding:12px;box-sizing:border-box}
+#targets{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+#targets button.sel{background:#1f6feb;border-color:#79b0ff;font-weight:700}
+input,select{width:100%;margin:6px 0;text-align:center}
+button{cursor:pointer}
+#ptt{width:230px;height:230px;border-radius:50%;margin:20px auto;display:block;font-size:24px;font-weight:700;background:#c96a12;border:8px solid #3a414d;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#ptt.on{background:#d92c2c;border-color:#ff9b9b}
+ul{list-style:none;padding:0}
+li{padding:6px;border-top:1px solid #2c323c}
+li.talk{color:#5ee08a;font-weight:700}
+[hidden]{display:none!important}
+p{color:#a3acba;font-size:14px}
+</style>
+</head>
+<body>
+<main>
+<h1>📻 Bộ Đàm Nhà</h1>
+<form id="join">
+  <input id="name" placeholder="Tên của bạn" maxlength="20" required>
+  <input id="room" placeholder="Mã công ty (vd: quantung2026)" maxlength="30" required>
+  <select id="group" aria-label="Bộ phận của bạn"></select>
+  <button>Vào kênh</button>
+</form>
+<div id="radio" hidden>
+  <div id="chan"></div>
+  <div id="targets"></div>
+  <button id="ptt">GIỮ ĐỂ NÓI</button>
+  <ul id="people"></ul>
+  <button id="spk" type="button">🔊 Thử loa / bật tiếng</button>
+  <button id="leave">Rời kênh</button>
+</div>
+<p id="msg"></p>
+<p>Ai biết mã kênh đều vào nghe được, hãy đặt mã khó đoán. Giữ màn hình sáng và để app mở khi dùng.</p>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+let ctx, press=0, live=null, peer, mic, roomId, myName, isHost=false, talking=false, session=0;
+/* Sửa tên các nhóm ở đây */
+const GROUPS=['Kho','Kế toán','Kỹ thuật','Quản lý'], ALL='Tất cả';
+let myGroup=GROUPS[0], target=ALL, lock=null;
+for(const g of GROUPS)$('group').add(new Option('Bộ phận: '+g,g));
+try{const g=localStorage.getItem('bd-group');if(GROUPS.includes(g))$('group').value=g}catch{}
+const wants=p=>target===ALL||p.grp===target;
+function drawTargets(){
+  $('targets').replaceChildren(...[ALL,...GROUPS].map(g=>{
+    const b=document.createElement('button');b.type='button';b.textContent=g===ALL?'📢 Tất cả':g;
+    if(g===target)b.className='sel';if(g===ALL)b.style.gridColumn='1/-1';
+    b.onclick=()=>{talk(false);target=g;drawTargets()};return b;
+  }));
+}
+/* Giữ màn hình không tự khoá khi đang trong kênh */
+async function awake(){
+  if($('radio').hidden||document.visibilityState!=='visible'||(lock&&!lock.released))return;
+  try{lock=await navigator.wakeLock.request('screen')}catch{$('msg').textContent='Máy này không tự giữ sáng được. Vào Cài đặt đặt Tự động khoá: Không.'}
+}
+document.addEventListener('visibilitychange',awake);
+const peers=new Map(); /* id -> {name, conn, call, audio, talk} */
+try{$('name').value=localStorage.getItem('bd-name')||'';$('room').value=localStorage.getItem('bd-room')||''}catch{}
+
+function draw(){
+  const li=(text,on)=>{const e=document.createElement('li');e.textContent=(on?'🔊 ':'👤 ')+text;if(on)e.className='talk';return e};
+  $('people').replaceChildren(li(myName+' · '+myGroup+' (bạn)',talking),...[...peers.values()].map(p=>li((p.name||'...')+(p.grp?' · '+p.grp:'')+(p.talk&&p.to?' → '+p.to:'')+(/failed|disconnected/.test(p.call?.peerConnection?.iceConnectionState)?' (mất đường tiếng)':''),p.talk)));
+}
+function member(id){if(!peers.has(id))peers.set(id,{});return peers.get(id)}
+function drop(id){const p=peers.get(id);if(!p)return;peers.delete(id);p.call?.close();p.conn?.close();p.audio?.remove();draw()}
+
+function wireCall(call){
+  const p=member(call.peer);p.call=call;
+  const pc=call.peerConnection;
+  if(pc){pc.addEventListener('iceconnectionstatechange',draw);setTimeout(send,300)}
+  call.on('stream',s=>{
+    if(!p.audio){p.audio=document.createElement('audio');p.audio.autoplay=true;p.audio.setAttribute('playsinline','');document.body.append(p.audio)}
+    p.audio.srcObject=s;
+    p.audio.play().catch(()=>$('msg').textContent='Chạm vào nút nói để bật loa.');
+  });
+}
+function wireConn(c){
+  c.on('open',()=>{
+    const p=member(c.peer);p.conn=c;
+    c.send({hi:myName,grp:myGroup});
+    if(isHost)c.send({others:[...peers.keys()].filter(id=>id!==c.peer)});
+    draw();
+  });
+  c.on('data',m=>{
+    const p=member(c.peer);
+    if(typeof m.hi==='string'){p.name=m.hi.slice(0,20);p.grp=String(m.grp||'').slice(0,20);if(talking){send();c.send({talk:wants(p),to:target})}}
+    if('talk' in m){p.talk=!!m.talk;p.to=String(m.to||'').slice(0,20)}
+    if(m.others&&c.peer===roomId)m.others.forEach(dial);
+    draw();
+  });
+  c.on('close',()=>{
+    const lostHost=!isHost&&c.peer===roomId;
+    drop(c.peer);
+    if(lostHost){$('msg').textContent='Đang nối lại kênh...';const s=session;setTimeout(()=>{if(s===session)connect()},500+Math.random()*2500)}
+  });
+}
+function dial(id){wireConn(peer.connect(id,{reliable:true}));wireCall(peer.call(id,mic))}
+
+/* Người vào đầu tiên giữ mã kênh; người sau nối vào người đó rồi nối với tất cả */
+function connect(){
+  peer?.destroy();[...peers.keys()].forEach(drop);isHost=false;
+  const s=session;
+  const listen=p=>{
+    p.on('connection',wireConn);
+    p.on('call',call=>{call.answer(mic);wireCall(call)});
+    p.on('disconnected',()=>{if(s===session&&!p.destroyed)p.reconnect()});
+  };
+  const first=new Peer(roomId);peer=first;listen(first);
+  first.on('open',()=>{if(s===session){isHost=true;$('msg').textContent='Đã vào kênh.';draw()}});
+  first.on('error',e=>{
+    if(s!==session||peer!==first)return;
+    if(e.type!=='unavailable-id'){$('msg').textContent='Lỗi kết nối ('+e.type+'). Rời kênh rồi vào lại.';return}
+    first.destroy();
+    const me=new Peer();peer=me;listen(me);
+    me.on('open',()=>{if(s===session){dial(roomId);$('msg').textContent='Đã vào kênh.'}});
+    me.on('error',x=>{if(s===session)$('msg').textContent='Lỗi kết nối ('+x.type+'). Rời kênh rồi vào lại.'});
+  });
+}
+/* Bình thường gửi một đường tiếng câm; chỉ mở micro trong lúc giữ nút, để iPhone phát ra loa ngoài */
+function session_(type){try{if(navigator.audioSession)navigator.audioSession.type=type}catch{}}
+function send(){
+  const track=live||mic?.getAudioTracks()[0];
+  const quiet=mic?.getAudioTracks()[0];
+  if(track)peers.forEach(p=>p.call?.peerConnection?.getSenders().forEach(x=>x.replaceTrack(live&&wants(p)?live:quiet).catch(()=>{})));
+}
+async function talk(on){
+  if(!mic||on===talking)return;
+  talking=on;const mine=++press;
+  $('ptt').classList.toggle('on',on);$('ptt').textContent=on?'CHỜ...':'GIỮ ĐỂ NÓI';
+  if(on){
+    session_('play-and-record');
+    let got;
+    try{got=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}})}
+    catch{$('msg').textContent='Không mở được micro.';talk(false);return}
+    if(mine!==press){got.getTracks().forEach(t=>t.stop());return}
+    live=got.getAudioTracks()[0];send();$('ptt').textContent='ĐANG NÓI';
+  }else{
+    const old=live;live=null;send();old?.stop();session_('playback');
+    document.querySelectorAll('audio').forEach(a=>a.play().catch(()=>{}));
+  }
+  peers.forEach(p=>p.conn?.open&&p.conn.send({talk:on&&wants(p),to:target}));
+  draw();
+}
+$('spk').onclick=()=>{
+  ctx.resume();
+  const o=ctx.createOscillator(),g=ctx.createGain();g.gain.value=0.3;o.connect(g).connect(ctx.destination);o.start();o.stop(ctx.currentTime+0.4);
+  document.querySelectorAll('audio').forEach(a=>{a.muted=false;a.volume=1;a.play().catch(()=>$('msg').textContent='Máy chặn phát tiếng, hãy bấm lại.')});
+  $('msg').textContent='Bạn phải nghe tiếng "bíp". Nếu không, tăng âm lượng và tắt chế độ im lặng.';
+};
+$('join').onsubmit=async e=>{
+  e.preventDefault();
+  myName=$('name').value.trim();
+  const code=$('room').value.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').replace(/[^a-z0-9]/g,'');
+  if(!myName||code.length<4){$('msg').textContent='Nhập tên và mã kênh từ 4 chữ/số trở lên.';return}
+  if(!window.Peer){$('msg').textContent='Không tải được, kiểm tra mạng rồi tải lại trang.';return}
+  ctx=ctx||new (window.AudioContext||window.webkitAudioContext)();ctx.resume();
+  session_('play-and-record');
+  let first;
+  try{first=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}})}
+  catch{$('msg').textContent='Cần cho phép dùng micro (và mở bằng link https).';return}
+  first.getTracks().forEach(t=>t.stop());session_('playback');
+  mic=ctx.createMediaStreamDestination().stream;
+  try{localStorage.setItem('bd-name',myName);localStorage.setItem('bd-room',$('room').value)}catch{}
+  roomId='bodamnha-'+code;session++;
+  $('join').hidden=true;$('radio').hidden=false;$('chan').textContent='Công ty: '+code;myGroup=$('group').value;target=ALL;drawTargets();awake();
+  try{localStorage.setItem('bd-group',myGroup)}catch{}$('msg').textContent='Đang kết nối...';
+  connect();draw();
+};
+$('ptt').onpointerdown=e=>{e.preventDefault();$('ptt').setPointerCapture(e.pointerId);document.querySelectorAll('audio').forEach(a=>a.play().catch(()=>{}));talk(true)};
+$('ptt').onpointerup=$('ptt').onpointercancel=$('ptt').onlostpointercapture=()=>talk(false);
+$('ptt').oncontextmenu=e=>e.preventDefault();
+addEventListener('blur',()=>talk(false));
+$('leave').onclick=()=>{
+  talk(false);session++;peer?.destroy();[...peers.keys()].forEach(drop);mic?.getTracks().forEach(t=>t.stop());mic=null;lock?.release();
+  $('radio').hidden=true;$('join').hidden=false;$('msg').textContent='';
+};
+</script>
+</body>
+</html>
