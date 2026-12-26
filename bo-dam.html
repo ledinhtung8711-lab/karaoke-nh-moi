@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="apple-mobile-web-app-title" content="Bộ Đàm">
+<title>Bộ Đàm Nhà</title>
+<meta name="claude:search" content="Bộ đàm qua internet. Nhập cùng mã kênh rồi giữ nút để nói, giống walkie-talkie.">
+<style>
+body{margin:0;background:#15181d;color:#eef1f5;font:17px/1.45 system-ui,sans-serif;text-align:center}
+main{max-width:420px;margin:auto;padding:20px 16px}
+h1{color:#ffa23a;font-size:24px}
+input,button{font:inherit;border-radius:10px;border:1px solid #3a414d;background:#222731;color:inherit;padding:12px;box-sizing:border-box}
+input{width:100%;margin:6px 0;text-align:center}
+button{cursor:pointer}
+#ptt{width:230px;height:230px;border-radius:50%;margin:20px auto;display:block;font-size:24px;font-weight:700;background:#c96a12;border:8px solid #3a414d;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#ptt.on{background:#d92c2c;border-color:#ff9b9b}
+ul{list-style:none;padding:0}
+li{padding:6px;border-top:1px solid #2c323c}
+li.talk{color:#5ee08a;font-weight:700}
+[hidden]{display:none!important}
+p{color:#a3acba;font-size:14px}
+</style>
+</head>
+<body>
+<main>
+<h1>📻 Bộ Đàm Nhà</h1>
+<form id="join">
+  <input id="name" placeholder="Tên của bạn" maxlength="20" required>
+  <input id="room" placeholder="Mã kênh (vd: quantung2026)" maxlength="30" required>
+  <button>Vào kênh</button>
+</form>
+<div id="radio" hidden>
+  <div id="chan"></div>
+  <button id="ptt">GIỮ ĐỂ NÓI</button>
+  <ul id="people"></ul>
+  <button id="leave">Rời kênh</button>
+</div>
+<p id="msg"></p>
+<p>Ai biết mã kênh đều vào nghe được, hãy đặt mã khó đoán. Giữ màn hình sáng và để app mở khi dùng.</p>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+let peer, mic, roomId, myName, isHost=false, talking=false, session=0;
+const peers=new Map(); /* id -> {name, conn, call, audio, talk} */
+try{$('name').value=localStorage.getItem('bd-name')||'';$('room').value=localStorage.getItem('bd-room')||''}catch{}
+
+function draw(){
+  const li=(text,on)=>{const e=document.createElement('li');e.textContent=(on?'🔊 ':'👤 ')+text;if(on)e.className='talk';return e};
+  $('people').replaceChildren(li(myName+' (bạn)',talking),...[...peers.values()].map(p=>li(p.name||'...',p.talk)));
+}
+function member(id){if(!peers.has(id))peers.set(id,{});return peers.get(id)}
+function drop(id){const p=peers.get(id);if(!p)return;peers.delete(id);p.call?.close();p.conn?.close();p.audio?.remove();draw()}
+
+function wireCall(call){
+  const p=member(call.peer);p.call=call;
+  call.on('stream',s=>{
+    if(!p.audio){p.audio=document.createElement('audio');p.audio.autoplay=true;p.audio.setAttribute('playsinline','');document.body.append(p.audio)}
+    p.audio.srcObject=s;
+    p.audio.play().catch(()=>$('msg').textContent='Chạm vào nút nói để bật loa.');
+  });
+}
+function wireConn(c){
+  c.on('open',()=>{
+    const p=member(c.peer);p.conn=c;
+    c.send({hi:myName,talk:talking});
+    if(isHost)c.send({others:[...peers.keys()].filter(id=>id!==c.peer)});
+    draw();
+  });
+  c.on('data',m=>{
+    const p=member(c.peer);
+    if(typeof m.hi==='string')p.name=m.hi.slice(0,20);
+    if('talk' in m)p.talk=!!m.talk;
+    if(m.others&&c.peer===roomId)m.others.forEach(dial);
+    draw();
+  });
+  c.on('close',()=>{
+    const lostHost=!isHost&&c.peer===roomId;
+    drop(c.peer);
+    if(lostHost){$('msg').textContent='Đang nối lại kênh...';const s=session;setTimeout(()=>{if(s===session)connect()},500+Math.random()*2500)}
+  });
+}
+function dial(id){wireConn(peer.connect(id,{reliable:true}));wireCall(peer.call(id,mic))}
+
+/* Người vào đầu tiên giữ mã kênh; người sau nối vào người đó rồi nối với tất cả */
+function connect(){
+  peer?.destroy();[...peers.keys()].forEach(drop);isHost=false;
+  const s=session;
+  const listen=p=>{
+    p.on('connection',wireConn);
+    p.on('call',call=>{call.answer(mic);wireCall(call)});
+    p.on('disconnected',()=>{if(s===session&&!p.destroyed)p.reconnect()});
+  };
+  const first=new Peer(roomId);peer=first;listen(first);
+  first.on('open',()=>{if(s===session){isHost=true;$('msg').textContent='Đã vào kênh.';draw()}});
+  first.on('error',e=>{
+    if(s!==session||peer!==first)return;
+    if(e.type!=='unavailable-id'){$('msg').textContent='Lỗi kết nối ('+e.type+'). Rời kênh rồi vào lại.';return}
+    first.destroy();
+    const me=new Peer();peer=me;listen(me);
+    me.on('open',()=>{if(s===session){dial(roomId);$('msg').textContent='Đã vào kênh.'}});
+    me.on('error',x=>{if(s===session)$('msg').textContent='Lỗi kết nối ('+x.type+'). Rời kênh rồi vào lại.'});
+  });
+}
+function talk(on){
+  if(!mic||on===talking)return;
+  talking=on;mic.getAudioTracks().forEach(t=>t.enabled=on);
+  $('ptt').classList.toggle('on',on);$('ptt').textContent=on?'ĐANG NÓI':'GIỮ ĐỂ NÓI';
+  peers.forEach(p=>p.conn?.open&&p.conn.send({talk:on}));
+  draw();
+}
+$('join').onsubmit=async e=>{
+  e.preventDefault();
+  myName=$('name').value.trim();
+  const code=$('room').value.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').replace(/[^a-z0-9]/g,'');
+  if(!myName||code.length<4){$('msg').textContent='Nhập tên và mã kênh từ 4 chữ/số trở lên.';return}
+  if(!window.Peer){$('msg').textContent='Không tải được, kiểm tra mạng rồi tải lại trang.';return}
+  try{mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}})}
+  catch{$('msg').textContent='Cần cho phép dùng micro (và mở bằng link https).';return}
+  mic.getAudioTracks().forEach(t=>t.enabled=false);
+  try{localStorage.setItem('bd-name',myName);localStorage.setItem('bd-room',$('room').value)}catch{}
+  roomId='bodamnha-'+code;session++;
+  $('join').hidden=true;$('radio').hidden=false;$('chan').textContent='Kênh: '+code;$('msg').textContent='Đang kết nối...';
+  connect();draw();
+};
+$('ptt').onpointerdown=e=>{e.preventDefault();$('ptt').setPointerCapture(e.pointerId);document.querySelectorAll('audio').forEach(a=>a.play().catch(()=>{}));talk(true)};
+$('ptt').onpointerup=$('ptt').onpointercancel=$('ptt').onlostpointercapture=()=>talk(false);
+$('ptt').oncontextmenu=e=>e.preventDefault();
+addEventListener('blur',()=>talk(false));
+$('leave').onclick=()=>{
+  talk(false);session++;peer?.destroy();[...peers.keys()].forEach(drop);mic?.getTracks().forEach(t=>t.stop());mic=null;
+  $('radio').hidden=true;$('join').hidden=false;$('msg').textContent='';
+};
+</script>
+</body>
+</html>
