@@ -1,0 +1,105 @@
+name: Tao APK Hat Nha
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: "Link web karaoke"
+        required: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.9" }
+      - name: Tao ma nguon
+        env:
+          APP_URL: ${{ inputs.url }}
+        run: |
+          case "$APP_URL" in https://*) ;; *) echo "Link phai bat dau bang https://"; exit 1;; esac
+          mkdir -p src/main/java/vn/hatnha/karaoke src/main/assets
+          printf '%s' "$APP_URL" > src/main/assets/url.txt
+          cat > settings.gradle <<'X'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "hatnha"
+          X
+          cat > build.gradle <<'X'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+              namespace 'vn.hatnha.karaoke'
+              compileSdk 35
+              defaultConfig { applicationId 'vn.hatnha.karaoke'; minSdk 21; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          X
+          cat > src/main/AndroidManifest.xml <<'X'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-feature android:name="android.software.leanback" android:required="false"/>
+            <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+            <application android:label="Hát Nhà" android:icon="@android:drawable/ic_media_play" android:banner="@android:drawable/ic_media_play">
+              <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="landscape"
+                  android:configChanges="orientation|screenSize|keyboard|keyboardHidden"
+                  android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                  <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          X
+          cat > src/main/java/vn/hatnha/karaoke/MainActivity.java <<'X'
+          package vn.hatnha.karaoke;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.webkit.*;
+          import android.widget.FrameLayout;
+          import java.util.Scanner;
+
+          public class MainActivity extends Activity {
+              private WebView web;
+              private FrameLayout root;
+              private View full;
+              private WebChromeClient.CustomViewCallback done;
+
+              @Override protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  root = new FrameLayout(this);
+                  web = new WebView(this);
+                  root.addView(web);
+                  setContentView(root);
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setMediaPlaybackRequiresUserGesture(false);
+                  web.setWebViewClient(new WebViewClient());
+                  web.setWebChromeClient(new WebChromeClient() {
+                      @Override public void onShowCustomView(View v, CustomViewCallback c) {
+                          full = v; done = c; root.addView(v); web.setVisibility(View.GONE);
+                      }
+                      @Override public void onHideCustomView() { closeFull(); }
+                  });
+                  try (Scanner in = new Scanner(getAssets().open("url.txt"))) {
+                      web.loadUrl(in.next());
+                  } catch (Exception e) { finish(); }
+              }
+              private void closeFull() {
+                  if (full == null) return;
+                  root.removeView(full); full = null; web.setVisibility(View.VISIBLE);
+                  done.onCustomViewHidden();
+              }
+              @Override public void onBackPressed() {
+                  if (full != null) closeFull(); else super.onBackPressed();
+              }
+              @Override protected void onDestroy() { web.destroy(); super.onDestroy(); }
+          }
+          X
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with: { name: hat-nha-apk, path: build/outputs/apk/debug/*.apk }
