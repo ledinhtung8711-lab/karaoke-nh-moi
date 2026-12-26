@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hát Nhà Karaoke</title>
+<meta name="claude:search" content="Trình phát karaoke miễn phí. Chọn video hoặc nhạc trên máy, tìm không dấu, xếp hàng bài hát, đổi tông, đổi tốc độ và giảm giọng ca sĩ.">
+<style>
+:root{--bg:#f6f3ee;--card:#fff;--fg:#1d1b22;--mut:#6b6575;--ac:#c2185b;--line:#ddd6cc}
+@media(prefers-color-scheme:dark){:root{--bg:#131118;--card:#1e1b26;--fg:#f2eef7;--mut:#a49cb3;--ac:#ff5c96;--line:#332e40}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,sans-serif}
+main{max-width:760px;margin:auto;padding:12px}
+h1{font-size:22px;margin:4px 0 12px;color:var(--ac)}
+h2{font-size:16px;margin:0 0 8px}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px}
+video,#yt{width:100%;aspect-ratio:16/9;background:#000;border:0;border-radius:8px;display:block}
+button,input[type=text],.file{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 12px}
+button,.file{cursor:pointer;display:inline-block}
+input[type=text]{width:100%;margin:6px 0}
+input[type=range]{width:100%;accent-color:var(--ac)}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+form{display:flex;gap:8px;align-items:center}li img{width:96px;border-radius:6px}
+ul{list-style:none;margin:8px 0 0;padding:0;max-height:320px;overflow:auto}
+li{display:flex;gap:6px;align-items:center;border-top:1px solid var(--line);padding:6px 0}
+li span{flex:1;min-width:0;overflow-wrap:anywhere}
+p{margin:6px 0;color:var(--mut);font-size:14px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>🎤 Hát Nhà Karaoke</h1>
+<section id="host"><button id="pair">📱 Điều khiển bằng điện thoại</button><div id="qr" style="background:#fff;padding:12px;width:max-content;margin-top:8px" hidden></div><p id="pmsg"></p></section>
+<section>
+  <video id="v" controls playsinline></video>
+  <iframe id="yt" hidden allow="autoplay; fullscreen; encrypted-media" allowfullscreen referrerpolicy="strict-origin-when-cross-origin" title="YouTube"></iframe>
+  <p id="now">Chưa có bài nào. Hãy thêm bài ở bên dưới.</p>
+  <div class="row"><button id="toggle">⏯ Tạm dừng / Phát</button><button id="next">⏭ Bài tiếp</button><button id="again">↺ Hát lại</button><button id="full">⛶ Toàn màn hình</button></div>
+  <label>Tông: <b id="kv">0</b><input type="range" id="key" min="-6" max="6" value="0"></label>
+  <label>Tốc độ: <b id="sv">100</b>%<input type="range" id="spd" min="70" max="130" value="100"></label>
+  <label><input type="checkbox" id="vocal"> Giảm giọng ca sĩ (chỉ hợp với bản stereo)</label>
+  <p>Đổi tông và giảm giọng chỉ dùng được cho file trên máy, không dùng được cho YouTube.</p>
+</section>
+<section>
+  <h2>Hàng chờ (<span id="qn">0</span>)</h2>
+  <ul id="queue"></ul>
+</section>
+<section>
+  <h2>Thư viện bài hát</h2>
+  <label class="file">📁 Chọn video / nhạc trên máy<input type="file" id="files" multiple accept="video/*,audio/*" hidden></label>
+  <input type="text" id="q" placeholder="Tìm: tên bài, không dấu, hoặc chữ cái đầu (vd: sg)">
+  <ul id="lib"></ul>
+</section>
+<section>
+  <h2>Karaoke trên YouTube</h2>
+  <form id="sf"><input type="text" id="yq" placeholder="Gõ tên bài hát rồi bấm Tìm"><button>🔎 Tìm</button></form>
+  <div class="row" id="chips"></div>
+  <p id="msg"></p>
+  <ul id="res"></ul>
+  <details id="setup"><summary>Cài đặt khóa YouTube (làm 1 lần)</summary>
+    <p>1. Vào console.cloud.google.com, tạo dự án.<br>2. Bật "YouTube Data API v3".<br>3. Credentials → Create credentials → API key, rồi dán vào đây.</p>
+    <input type="text" id="apikey" placeholder="API key" autocomplete="off"><button id="savekey">Lưu và tải bài hát</button>
+  </details>
+  <input type="text" id="url" placeholder="Hoặc dán link YouTube">
+  <div class="row"><button id="addyt">➕ Thêm link vào hàng chờ</button></div>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id), v=$('v'), yt=$('yt');
+let lib=[], queue=[], cur=null, ac, shift, dry, wet;
+
+const plain=s=>s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d');
+const initials=s=>plain(s).split(/[^a-z0-9]+/).filter(Boolean).map(w=>w[0]).join('');
+
+function row(text,buttons){
+  const li=document.createElement('li'), s=document.createElement('span');
+  s.textContent=text; li.append(s);
+  for(const [label,fn] of buttons){const b=document.createElement('button');b.textContent=label;b.onclick=fn;li.append(b)}
+  return li;
+}
+function drawLib(){
+  const q=plain($('q').value.trim());
+  const hit=lib.filter(x=>!q||plain(x.name).includes(q)||initials(x.name).startsWith(q));
+  $('lib').replaceChildren(...hit.slice(0,200).map(x=>row(x.name,[['➕',()=>add(x)],['Ưu tiên',()=>add(x,true)]])));
+}
+function drawQueue(){
+  $('qn').textContent=queue.length;
+  $('queue').replaceChildren(...queue.map((x,i)=>row((i+1)+'. '+x.name,[
+    ['⬆',()=>{queue.unshift(...queue.splice(i,1));drawQueue()}],
+    ['✕',()=>{queue.splice(i,1);drawQueue()}]])));
+}
+function add(song,first){
+  queue[first?'unshift':'push'](song); drawQueue();
+  if(!cur) next();
+}
+function play(song){
+  cur=song; $('now').textContent='Đang hát: '+song.name;
+  const isYt=!!song.yt; v.hidden=isYt; yt.hidden=!isYt;
+  if(isYt){
+    v.pause();
+    yt.src='https://www.youtube.com/embed/'+song.yt+'?autoplay=1&enablejsapi=1&rel=0';
+  }else{
+    yt.src='about:blank';
+    if(v.src) URL.revokeObjectURL(v.src);
+    v.src=URL.createObjectURL(song.file); speed();
+    v.play().catch(()=>$('now').textContent='Bấm ▶ để phát: '+song.name);
+  }
+}
+function next(){
+  if(queue.length){play(queue.shift());drawQueue()}
+  else{cur=null;v.pause();v.removeAttribute('src');v.load();yt.src='about:blank';$('now').textContent='Hết hàng chờ.'}
+}
+
+/* Đổi tông: hai đường trễ có độ trễ thay đổi đều, chồng mờ lên nhau */
+function makeShifter(){
+  const input=ac.createGain(), output=ac.createGain(), win=0.1, n=Math.round(ac.sampleRate*win);
+  const ramp=ac.createBuffer(1,n,ac.sampleRate), fade=ac.createBuffer(1,n,ac.sampleRate);
+  for(let i=0;i<n;i++){ramp.getChannelData(0)[i]=i/n;fade.getChannelData(0)[i]=Math.sin(Math.PI*i/n)}
+  const mods=[], depths=[], delays=[], t=ac.currentTime+0.05;
+  [0,win/2].forEach(off=>{
+    const d=ac.createDelay(1), g=ac.createGain(); d.delayTime.value=0; g.gain.value=0;
+    const r=ac.createBufferSource(), f=ac.createBufferSource(), depth=ac.createGain();
+    r.buffer=ramp; f.buffer=fade; r.loop=f.loop=true;
+    r.connect(depth).connect(d.delayTime); f.connect(g.gain);
+    input.connect(d).connect(g).connect(output);
+    r.start(t+off); f.start(t+off); mods.push(r); depths.push(depth); delays.push(d);
+  });
+  return {input,output,set(semi){
+    const ratio=Math.pow(2,semi/12), slope=1-ratio;
+    depths.forEach(x=>x.gain.value=slope*win);
+    delays.forEach(x=>x.delayTime.value=Math.max(0,-slope*win)); /* nâng tông cần độ trễ gốc để không bị âm */
+  }};
+}
+function initAudio(){
+  if(ac) return ac.resume();
+  ac=new (window.AudioContext||window.webkitAudioContext)();
+  const src=ac.createMediaElementSource(v);
+  /* giảm giọng: trái trừ phải để bỏ phần nằm giữa */
+  const split=ac.createChannelSplitter(2), inv=ac.createGain(), side=ac.createGain();
+  inv.gain.value=-1; src.connect(split); split.connect(side,0); split.connect(inv,1); inv.connect(side);
+  dry=ac.createGain(); wet=ac.createGain(); wet.gain.value=0;
+  const bus=ac.createGain(); src.connect(dry).connect(bus); side.connect(wet).connect(bus);
+  shift=makeShifter(); const through=ac.createGain(), shifted=ac.createGain();
+  bus.connect(through).connect(ac.destination);
+  bus.connect(shift.input); shift.output.connect(shifted).connect(ac.destination);
+  shift.through=through; shift.shifted=shifted;
+  apply();
+}
+function apply(){
+  const k=+$('key').value; $('kv').textContent=(k>0?'+':'')+k;
+  if(!ac) return;
+  shift.set(k); shift.through.gain.value=k?0:1; shift.shifted.gain.value=k?1:0;
+  const on=$('vocal').checked; dry.gain.value=on?0:1; wet.gain.value=on?1:0;
+}
+function speed(){
+  const s=+$('spd').value; $('sv').textContent=s; v.playbackRate=v.defaultPlaybackRate=s/100;
+  if(cur&&cur.yt) yt.contentWindow.postMessage(JSON.stringify({event:'command',func:'setPlaybackRate',args:[s/100]}),'*');
+}
+$('key').oninput=$('vocal').onchange=()=>{initAudio();apply()};
+$('spd').oninput=speed;
+v.onended=next;
+$('next').onclick=next;
+$('again').onclick=()=>{if(cur)play(cur)};
+$('full').onclick=()=>{const e=cur&&cur.yt?yt:v;(e.requestFullscreen||e.webkitRequestFullscreen||e.webkitEnterFullscreen)?.call(e)};
+$('files').onchange=e=>{
+  for(const f of e.target.files) lib.push({name:f.name.replace(/\.[^.]+$/,''),file:f});
+  lib.sort((a,b)=>a.name.localeCompare(b.name,'vi')); drawLib(); e.target.value='';
+};
+$('q').oninput=drawLib;
+$('addyt').onclick=()=>{
+  const m=$('url').value.match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([\w-]{11})/);
+  if(!m){$('msg').textContent='Link chưa đúng. Ví dụ: https://youtu.be/xxxxxxxxxxx';return}
+  $('msg').textContent=location.protocol==='file:'?'Đã thêm. Lưu ý: YouTube thường không phát khi mở file trực tiếp.':'Đã thêm. Hết bài sẽ tự chuyển.';
+  add({name:'YouTube '+m[1],yt:m[1]}); $('url').value='';
+};
+/* Lấy bài từ YouTube bằng API chính thức; lưu tạm 24 giờ để đỡ tốn lượt tìm */
+const store={get(k){try{return JSON.parse(localStorage.getItem(k))}catch{return null}},set(k,x){try{localStorage.setItem(k,JSON.stringify(x))}catch{}}};
+let apiKey=store.get('ytkey')||'', seq=0;
+const decode=t=>new DOMParser().parseFromString(t,'text/html').documentElement.textContent;
+function drawRes(list){
+  $('res').replaceChildren(...list.map(x=>{
+    const li=row(x.name,[['➕',()=>add({...x})],['Ưu tiên',()=>add({...x},true)]]);
+    const img=document.createElement('img'); img.alt=''; img.src='https://i.ytimg.com/vi/'+x.yt+'/mqdefault.jpg'; li.prepend(img); return li;
+  }));
+}
+async function search(text){
+  if(!apiKey){$('setup').open=true;$('msg').textContent='Cần nhập khóa YouTube (một lần) để app tự lấy bài hát.';return}
+  const term=('karaoke '+text).trim(), id='s:'+term.toLowerCase(), old=store.get(id), mine=++seq;
+  if(old&&Date.now()-old.t<864e5){$('msg').textContent='';drawRes(old.list);return old.list}
+  $('msg').textContent='Đang tải...';
+  try{
+    const r=await fetch('https://www.googleapis.com/youtube/v3/search?'+new URLSearchParams({part:'snippet',type:'video',videoEmbeddable:'true',maxResults:'50',regionCode:'VN',relevanceLanguage:'vi',q:term,key:apiKey}));
+    const d=await r.json(); if(!r.ok) throw Error(d.error?.message||r.status);
+    const list=d.items.map(i=>({yt:i.id.videoId,name:decode(i.snippet.title)}));
+    store.set(id,{t:Date.now(),list}); if(mine!==seq) return list;
+    drawRes(list); $('msg').textContent=list.length?'':'Không tìm thấy bài nào.';
+    return list;
+  }catch(e){if(mine===seq)$('msg').textContent='Không tải được (kiểm tra khóa, mạng hoặc hết lượt trong ngày): '+e.message.replace(/<[^>]+>/g,'')}
+}
+$('sf').onsubmit=e=>{e.preventDefault();search($('yq').value.trim())};
+for(const c of ['nhạc trẻ','bolero','remix','thiếu nhi','nhạc xuân','song ca','tiếng Anh']){
+  const b=document.createElement('button');b.textContent=c;b.onclick=()=>search(c);$('chips').append(b);
+}
+$('savekey').onclick=()=>{apiKey=$('apikey').value.trim();store.set('ytkey',apiKey);$('setup').open=false;search('nhạc trẻ')};
+$('apikey').value=apiKey;
+/* Tự chuyển bài khi video YouTube hát xong */
+yt.onload=()=>yt.contentWindow.postMessage(JSON.stringify({event:'listening',id:1}),'*');
+let ended=false;
+addEventListener('message',e=>{
+  if(e.source!==yt.contentWindow||e.origin!=='https://www.youtube.com') return;
+  let d;try{d=JSON.parse(e.data)}catch{return}
+  const state=d.event==='onStateChange'?d.info:d.info?.playerState;
+  if(state===1) ended=false;
+  if(state===0&&!ended&&cur?.yt){ended=true;next()}
+});
+/* Điều khiển từ xa: màn hình phát là máy chủ, điện thoại nối vào qua PeerJS (WebRTC) */
+let phones=[], paused=false, ytState=0;
+function toggle(){
+  if(!cur) return;
+  if(cur.yt){paused=ytState===1;yt.contentWindow.postMessage(JSON.stringify({event:'command',func:paused?'pauseVideo':'playVideo',args:[]}),'*');ytState=paused?2:1}
+  else v.paused?v.play():v.pause();
+}
+$('toggle').onclick=toggle;
+addEventListener('message',e=>{
+  if(e.source!==yt.contentWindow||e.origin!=='https://www.youtube.com') return;
+  try{const d=JSON.parse(e.data), st=d.event==='onStateChange'?d.info:d.info?.playerState;if(typeof st==='number')ytState=st}catch{}
+});
+const state=()=>({type:'state',now:cur?cur.name:'Chưa có bài',queue:queue.map(x=>x.name)});
+const tell=()=>phones.forEach(c=>c.open&&c.send(state()));
+new MutationObserver(tell).observe($('now'),{childList:true});
+new MutationObserver(tell).observe($('queue'),{childList:true});
+function load(src){return new Promise((ok,no)=>{const x=document.createElement('script');x.src=src;x.onload=ok;x.onerror=()=>{x.remove();no()};document.head.append(x)})}
+const PEER='https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js';
+let host;
+$('pair').onclick=async()=>{
+  if(location.protocol==='file:'){$('pmsg').textContent='Cần đưa app lên web (Netlify) thì mới quét mã được.';return}
+  if(host){$('qr').hidden=!$('qr').hidden;return}
+  $('pmsg').textContent='Đang tạo mã...';
+  try{await load(PEER);await load('https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js')}catch{$('pmsg').textContent='Không tải được, kiểm tra mạng.';return}
+  const id='hatnha-'+Array.from(crypto.getRandomValues(new Uint32Array(3)),n=>n.toString(36)).join('');
+  host=new Peer(id);
+  host.on('open',()=>{const link=location.href.split('#')[0]+'#r='+id;$('qr').replaceChildren();new QRCode($('qr'),{text:link,width:200,height:200});$('qr').hidden=false;$('pmsg').textContent='Dùng camera điện thoại quét mã này.'});
+  host.on('error',()=>{$('pmsg').textContent='Lỗi kết nối. Bấm nút để thử lại.';host.destroy();host=null});
+  host.on('connection',c=>{
+    c.on('open',()=>{phones.push(c);c.send(state())});
+    c.on('close',()=>phones=phones.filter(x=>x!==c));
+    c.on('data',async m=>{
+      if(m.cmd==='next')next();
+      else if(m.cmd==='toggle')toggle();
+      else if(m.cmd==='add'&&/^[\w-]{11}$/.test(m.yt))add({yt:m.yt,name:String(m.name).slice(0,200)},!!m.first);
+      else if(m.cmd==='del'){queue.splice(m.i,1);drawQueue()}
+      else if(m.cmd==='search'){const list=await search(String(m.q).slice(0,100));c.send({type:'results',list:list||[],error:list?'':$('msg').textContent})}
+    });
+  });
+};
+async function remote(id){
+  document.querySelector('main').innerHTML='<h1>🎤 Điều khiển</h1><section><p id="rs">Đang kết nối...</p><b id="rnow"></b><div class="row"><button id="rt">⏯ Tạm dừng / Phát</button><button id="rn">⏭ Qua bài</button></div></section><section><h2>Hàng chờ</h2><ul id="rq"></ul></section><section><form id="rf"><input type="text" id="ri" placeholder="Tên bài hát"><button>Tìm</button></form><ul id="rr"></ul></section>';
+  try{await load(PEER)}catch{$('rs').textContent='Không tải được, kiểm tra mạng.';return}
+  const peer=new Peer(), lost=()=>$('rs').textContent='Mất kết nối. Hãy quét lại mã.';
+  peer.on('error',lost);
+  peer.on('open',()=>{
+    const c=peer.connect(id,{reliable:true}), send=m=>c.open?c.send(m):lost();
+    c.on('open',()=>$('rs').textContent='Đã kết nối');
+    c.on('close',lost);
+    c.on('data',m=>{
+      if(m.type==='state'){$('rnow').textContent=m.now;$('rq').replaceChildren(...m.queue.map((n,i)=>row(n,[['✕',()=>send({cmd:'del',i})]])))}
+      else{$('rs').textContent=m.error||'Đã kết nối';$('rr').replaceChildren(...m.list.map(x=>row(x.name,[['➕',()=>send({cmd:'add',...x})],['Ưu tiên',()=>send({cmd:'add',first:true,...x})]])))}
+    });
+    $('rt').onclick=()=>send({cmd:'toggle'});$('rn').onclick=()=>send({cmd:'next'});
+    $('rf').onsubmit=e=>{e.preventDefault();$('rs').textContent='Đang tìm...';send({cmd:'search',q:$('ri').value})};
+  });
+}
+if(location.hash.startsWith('#r=')) remote(location.hash.slice(3)); else search('nhạc trẻ');
+addEventListener('hashchange',()=>location.reload());
+</script>
+</body>
+</html>
